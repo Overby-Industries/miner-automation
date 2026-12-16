@@ -46,3 +46,28 @@ inline size_t minerPodStatusJson(char* buf, size_t cap, const char* nodeId, uint
   }
   return (size_t)n;
 }
+
+// Decides when the pod sends a status: at once on every state change, and
+// otherwise every periodMillis. A status is a full snapshot, so a
+// coordinator that missed any number of packets is caught up within one
+// period. millis() wrap is harmless: only differences are compared.
+class MinerPodStatusSchedule {
+ public:
+  explicit MinerPodStatusSchedule(uint32_t periodMillis) : period(periodMillis) {}
+
+  bool due(MinerPodState state, uint32_t nowMillis) const {
+    return !sentAny || state != lastState || (uint32_t)(nowMillis - lastSent) >= period;
+  }
+
+  void markSent(MinerPodState state, uint32_t nowMillis) {
+    sentAny = true;
+    lastState = state;
+    lastSent = nowMillis;
+  }
+
+ private:
+  uint32_t period;
+  bool sentAny = false;
+  MinerPodState lastState = Idle;
+  uint32_t lastSent = 0;
+};

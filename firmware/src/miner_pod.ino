@@ -11,6 +11,9 @@
 #include <Arduino.h>
 #include "MinerPodState.h"
 #include "MinerPodFSM.h"
+#include "MinerPodClock.h"
+#include "MinerPodGroundLink.h"
+#include "MinerPodTelemetry.h"
 
 #if defined(ARDUINO_ARCH_AVR)
 #include <avr/wdt.h>
@@ -52,7 +55,67 @@ const uint8_t kSealSensor3Pin = 6;
 const uint8_t kFaultPin = 7;
 const uint8_t kStatusLedPin = 13;
 
+// OTF-1 identity for this pod. Bench stand-ins until there is a real fleet:
+// the pod sits on a bench on Earth, so its zone is "surface".
+const char kNodeId[] = "miner-01";
+const char kZone[] = "surface";
+const uint32_t kStatusPeriodMs = 5000;   // a status at least this often
+const uint32_t kLinkTimeoutMs = 30000;   // nothing heard this long = autonomous
+
 MinerPodFSM fsm;
+MinerPodClock podClock;
+MinerPodGroundLink groundLink;
+MinerPodStatusSchedule statusSchedule(kStatusPeriodMs);
+uint32_t statusSeq = 0;
+bool heardGround = false;
+uint32_t lastHeardMs = 0;
+bool waitingNoticeShown = false;
+char statusBuf[320];  // a status packet runs to about 280 bytes
+
+// Reads ground-link commands without blocking. Any valid command counts as
+// hearing the coordinator for the OTF-1 `link` field.
+static void pollGroundLink(uint32_t now) {
+  while (Serial.available() > 0) {
+    const MinerPodCommand cmd = groundLink.feed((char)Serial.read());
+    if (cmd.kind == MinerPodCmdTime) {
+      podClock.sync(cmd.value, now);
+      heardGround = true;
+      lastHeardMs = now;
+      Serial.println(F("Clock synced"));
+    } else if (cmd.kind == MinerPodCmdInvalid) {
+      Serial.println(F("Ignored invalid ground-link line"));
+    }
+  }
+}
+
+// Sends one OTF-1 status per line on Serial, once the clock is synced. The
+// human-readable log lines share the port; packets are the lines that start
+// with '{'.
+static void reportStatus(uint32_t now) {
+  const MinerPodState state = fsm.state();
+  if (!statusSchedule.due(state, now)) return;
+
+  uint32_t unixSeconds;
+  uint16_t millisPart;
+  if (!podClock.now(now, unixSeconds, millisPart)) {
+    if (!waitingNoticeShown) {
+      Serial.println(F("No UTC time yet: send TIME <unix seconds> to start OTF-1 status"));
+      waitingNoticeShown = true;
+    }
+    return;
+  }
+
+  char timestamp[32];
+  if (minerPodFormatTimestamp(timestamp, sizeof timestamp, unixSeconds, millisPart) == 0) return;
+  const bool link = heardGround && (uint32_t)(now - lastHeardMs) < kLinkTimeoutMs;
+  if (minerPodStatusJson(statusBuf, sizeof statusBuf, kNodeId, statusSeq, timestamp, state, kZone,
+                         link) == 0) {
+    return;
+  }
+  Serial.println(statusBuf);
+  ++statusSeq;
+  statusSchedule.markSent(state, now);
+}
 
 void setup() {
   Serial.begin(115200);
@@ -85,6 +148,9 @@ void loop() {
   // TODO once instrumented: materialCollected, crushComplete,
   // refineComplete, transferConfirmed.
 
+  pollGroundLink(now);
+  podClock.advance(now);
   fsm.update(sensors, now);
   digitalWrite(kStatusLedPin, fsm.state() == Fault ? HIGH : LOW);
+  reportStatus(now);
 }

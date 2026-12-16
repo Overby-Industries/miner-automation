@@ -33,7 +33,7 @@ See [`ROADMAP.md`](ROADMAP.md) for the phased plan.
 miner-automation/
 ├── ROADMAP.md
 ├── firmware/
-│   ├── lib/miner_pod_fsm/      # MinerPodFSM -- portable C++, no Arduino dependency
+│   ├── lib/miner_pod_fsm/      # MinerPodFSM, OTF-1 telemetry, clock, ground link -- portable C++
 │   ├── src/miner_pod.ino       # Arduino/ESP32 entry point (board-specific watchdog only)
 │   └── test/test_fsm/          # Unity-based logic tests, run via `pio test -e native`
 ├── docs/
@@ -93,4 +93,36 @@ and controlled-environment agriculture folks are all useful here.
 
 ## Fleet telemetry
 
-`firmware/lib/miner_pod_fsm/MinerPodTelemetry.h` emits an OTF-1 `status` packet from `MinerPodState` (Fault reports `mode: safe`) and maps pod state to the OTF-1 `ack.reason` for coordinator offers (Idle accepts; otherwise `busy` or `safe-mode`). Header-only, integer-only, so it builds on Uno/ESP32/native. Note: written without a C++ toolchain available; CI (`pio test -e native`) is its first compile.
+The pod reports to the fleet in OTF-1 (see
+[`telemetry-protocol`](https://github.com/Overby-Industries/telemetry-protocol)).
+
+- `MinerPodTelemetry.h` builds the OTF-1 `status` packet from
+  `MinerPodState` (Fault reports `mode: safe`), maps pod state to the OTF-1
+  `ack.reason` for coordinator offers (Idle accepts; otherwise `busy` or
+  `safe-mode`), and decides when a status is due: at once on every state
+  change, and at least every 5 seconds.
+- `MinerPodClock.h` keeps UTC time from `millis()` and writes it as a
+  canonical OTF-1 timestamp. The pod has no RTC, so it sends **no packets
+  until it is told the time once**; a made-up time would make its reports
+  sort wrongly at the coordinator, which orders by timestamp before `seq`.
+- `MinerPodGroundLink.h` reads one command per line from the ground link.
+  For now there is one: `TIME <unix seconds>`.
+
+On the bench, the ground link is the USB serial port at 115200 baud. Send
+the time, and the pod starts printing one status packet per line:
+
+```
+TIME 1765900000
+{"version":"OTF-1","kind":"status","timestamp":"2025-12-16T15:46:40Z",...}
+```
+
+Human-readable log lines share the port; packets are the lines that start
+with `{`. The pod reports `link: connected` while it has heard a valid
+command in the last 30 seconds and `autonomous` after that, so a ground
+station should resend `TIME` regularly (which also corrects clock drift).
+Never send a time earlier than one already sent: a coordinator discards a
+status that is not newer than the last one it applied.
+
+All of this is header-only and integer-only, so it builds on Uno, ESP32 and
+native alike. The packets have been checked against telemetry-protocol's
+C++ reference decoder (`otf1_check`).

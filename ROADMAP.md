@@ -24,8 +24,10 @@ hardware already owned.
       2-of-3 containment-seal voting, and fault preemption
 - [ ] Real sensor wiring (currently ground-test stand-ins on digital pins
       — see `firmware/src/miner_pod.ino`)
-- [ ] OTF-1 telemetry output wired up (see
-      [`telemetry-protocol`](https://github.com/Overby-Industries/telemetry-protocol))
+- [x] OTF-1 telemetry output wired up (see
+      [`telemetry-protocol`](https://github.com/Overby-Industries/telemetry-protocol)):
+      `status` packets over the USB serial ground link, once the pod has
+      been sent the UTC time
 
 **Corresponds to:** org roadmap Phase I (Foundations) — embedded systems
 in C++, documented as they're built.
